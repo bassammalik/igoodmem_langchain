@@ -38,7 +38,7 @@ class RetrieveMemoriesInput(BaseModel):
     wait_for_indexing: bool = Field(
         default=True,
         description=(
-            "Retry for up to 60 seconds when no results are found. "
+            "Retry for up to 10 seconds when no results are found. "
             "Enable this when memories were just added and may still be "
             "undergoing chunking and embedding."
         ),
