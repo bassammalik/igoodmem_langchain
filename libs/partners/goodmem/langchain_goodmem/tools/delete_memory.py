@@ -59,6 +59,17 @@ class GoodMemDeleteMemory(BaseTool):
     goodmem_verify_ssl: bool = Field(
         default=True, description="Whether to verify SSL certificates."
     )
+    _goodmem_client: GoodMemClient | None = None
+
+    @property
+    def _client(self) -> GoodMemClient:
+        if self._goodmem_client is None:
+            self._goodmem_client = GoodMemClient(
+                base_url=self.goodmem_base_url,
+                api_key=self.goodmem_api_key,
+                verify_ssl=self.goodmem_verify_ssl,
+            )
+        return self._goodmem_client
 
     def _run(self, memory_id: str, **kwargs: Any) -> str:
         """Delete a memory by ID.
@@ -70,13 +81,8 @@ class GoodMemDeleteMemory(BaseTool):
         Returns:
             JSON string with the deletion result.
         """
-        client = GoodMemClient(
-            base_url=self.goodmem_base_url,
-            api_key=self.goodmem_api_key,
-            verify_ssl=self.goodmem_verify_ssl,
-        )
         try:
-            result = client.delete_memory(memory_id=memory_id)
+            result = self._client.delete_memory(memory_id=memory_id)
         except Exception as e:
             result = {"success": False, "error": str(e)}
         return json.dumps(result)

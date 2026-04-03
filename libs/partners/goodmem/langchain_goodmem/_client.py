@@ -1,7 +1,9 @@
 """HTTP client for the GoodMem API."""
 
 import base64
+import json
 import mimetypes
+import time
 from typing import Any
 
 import httpx
@@ -32,6 +34,9 @@ class GoodMemClient:
         self._api_key = api_key
         self._timeout = timeout
         self._verify_ssl = verify_ssl
+        self._http_client = httpx.Client(
+            timeout=self._timeout, verify=self._verify_ssl
+        )
 
     @property
     def base_url(self) -> str:
@@ -76,13 +81,9 @@ class GoodMemClient:
         """
         return f"{self._base_url}{path}"
 
-    def _client(self) -> httpx.Client:
-        """Create a new synchronous HTTP client.
-
-        Returns:
-            A configured `httpx.Client` instance.
-        """
-        return httpx.Client(timeout=self._timeout, verify=self._verify_ssl)
+    def close(self) -> None:
+        """Close the underlying HTTP client and release resources."""
+        self._http_client.close()
 
     # -- Space operations --
 
@@ -123,11 +124,17 @@ class GoodMemClient:
             spaces = self.list_spaces()
             for space in spaces:
                 if space.get("name") == name:
+                    actual_embedder_id = embedder_id
+                    space_embedders = space.get("spaceEmbedders", [])
+                    if space_embedders:
+                        first = space_embedders[0]
+                        if "embedderId" in first:
+                            actual_embedder_id = first["embedderId"]
                     return {
                         "success": True,
                         "spaceId": space["spaceId"],
                         "name": space["name"],
-                        "embedderId": embedder_id,
+                        "embedderId": actual_embedder_id,
                         "message": "Space already exists, reusing existing space",
                         "reused": True,
                     }
@@ -144,18 +151,17 @@ class GoodMemClient:
                 },
             }
 
-        with self._client() as client:
-            response = client.post(
-                self._url("/v1/spaces"),
-                headers=self._headers(),
-                json={
-                    "name": name,
-                    "spaceEmbedders": [{"embedderId": embedder_id}],
-                    "defaultChunkingConfig": chunking_config,
-                },
-            )
-            response.raise_for_status()
-            body = response.json()
+        response = self._http_client.post(
+            self._url("/v1/spaces"),
+            headers=self._headers(),
+            json={
+                "name": name,
+                "spaceEmbedders": [{"embedderId": embedder_id}],
+                "defaultChunkingConfig": chunking_config,
+            },
+        )
+        response.raise_for_status()
+        body = response.json()
 
         return {
             "success": True,
@@ -175,13 +181,12 @@ class GoodMemClient:
         Raises:
             httpx.HTTPStatusError: If the API returns an error status.
         """
-        with self._client() as client:
-            response = client.get(
-                self._url("/v1/spaces"),
-                headers=self._headers(),
-            )
-            response.raise_for_status()
-            body = response.json()
+        response = self._http_client.get(
+            self._url("/v1/spaces"),
+            headers=self._headers(),
+        )
+        response.raise_for_status()
+        body = response.json()
 
         if isinstance(body, list):
             return body
@@ -243,14 +248,13 @@ class GoodMemClient:
         if metadata:
             request_body["metadata"] = metadata
 
-        with self._client() as client:
-            response = client.post(
-                self._url("/v1/memories"),
-                headers=self._headers(),
-                json=request_body,
-            )
-            response.raise_for_status()
-            body = response.json()
+        response = self._http_client.post(
+            self._url("/v1/memories"),
+            headers=self._headers(),
+            json=request_body,
+        )
+        response.raise_for_status()
+        body = response.json()
 
         return {
             "success": True,
@@ -272,7 +276,7 @@ class GoodMemClient:
     ) -> dict[str, Any]:
         """Retrieve memories via semantic similarity search.
 
-        Supports polling for up to 60 seconds when `wait_for_indexing` is
+        Supports polling for up to 10 seconds when `wait_for_indexing` is
         enabled and no results are found initially.
 
         Args:
@@ -280,7 +284,7 @@ class GoodMemClient:
             space_ids: Comma-separated space UUIDs to search across.
             max_results: Maximum number of matching chunks to return.
             include_memory_definition: Whether to include full memory metadata.
-            wait_for_indexing: Whether to retry for up to 60s if no results.
+            wait_for_indexing: Whether to retry for up to 10s if no results.
 
         Returns:
             A dictionary containing matched results and memory definitions.
@@ -305,21 +309,18 @@ class GoodMemClient:
             "fetchMemory": include_memory_definition,
         }
 
-        import time
-
-        max_wait = 60.0
-        poll_interval = 5.0
+        max_wait = 10.0
+        poll_interval = 2.0
         start = time.monotonic()
         last_result: dict[str, Any] | None = None
 
         while True:
-            with self._client() as client:
-                response = client.post(
-                    self._url("/v1/memories:retrieve"),
-                    headers=self._ndjson_headers(),
-                    json=request_body,
-                )
-                response.raise_for_status()
+            response = self._http_client.post(
+                self._url("/v1/memories:retrieve"),
+                headers=self._ndjson_headers(),
+                json=request_body,
+            )
+            response.raise_for_status()
 
             results: list[dict[str, Any]] = []
             memories: list[dict[str, Any]] = []
@@ -336,8 +337,6 @@ class GoodMemClient:
                     continue
 
                 try:
-                    import json
-
                     item = json.loads(json_str)
 
                     if item.get("resultSetBoundary"):
@@ -375,7 +374,7 @@ class GoodMemClient:
             elapsed = time.monotonic() - start
             if elapsed >= max_wait:
                 last_result["message"] = (
-                    "No results found after waiting 60 seconds for indexing. "
+                    "No results found after waiting 10 seconds for indexing. "
                     "Memories may still be processing."
                 )
                 return last_result
@@ -400,32 +399,30 @@ class GoodMemClient:
         Raises:
             httpx.HTTPStatusError: If the API returns an error status.
         """
-        with self._client() as client:
-            response = client.get(
-                self._url(f"/v1/memories/{memory_id}"),
-                headers=self._headers(),
-            )
-            response.raise_for_status()
-            result: dict[str, Any] = {
-                "success": True,
-                "memory": response.json(),
-            }
+        response = self._http_client.get(
+            self._url(f"/v1/memories/{memory_id}"),
+            headers=self._headers(),
+        )
+        response.raise_for_status()
+        result: dict[str, Any] = {
+            "success": True,
+            "memory": response.json(),
+        }
 
         if include_content:
             try:
-                with self._client() as client:
-                    content_response = client.get(
-                        self._url(f"/v1/memories/{memory_id}/content"),
-                        headers=self._headers(),
-                    )
-                    content_response.raise_for_status()
-                    content_type = content_response.headers.get(
-                        "content-type", ""
-                    )
-                    if "application/json" in content_type:
-                        result["content"] = content_response.json()
-                    else:
-                        result["content"] = content_response.text
+                content_response = self._http_client.get(
+                    self._url(f"/v1/memories/{memory_id}/content"),
+                    headers=self._headers(),
+                )
+                content_response.raise_for_status()
+                content_type = content_response.headers.get(
+                    "content-type", ""
+                )
+                if "application/json" in content_type:
+                    result["content"] = content_response.json()
+                else:
+                    result["content"] = content_response.text
             except (httpx.HTTPStatusError, ValueError) as e:
                 result["contentError"] = f"Failed to fetch content: {e}"
 
@@ -443,12 +440,11 @@ class GoodMemClient:
         Raises:
             httpx.HTTPStatusError: If the API returns an error status.
         """
-        with self._client() as client:
-            response = client.delete(
-                self._url(f"/v1/memories/{memory_id}"),
-                headers=self._headers(),
-            )
-            response.raise_for_status()
+        response = self._http_client.delete(
+            self._url(f"/v1/memories/{memory_id}"),
+            headers=self._headers(),
+        )
+        response.raise_for_status()
 
         return {
             "success": True,
@@ -465,13 +461,12 @@ class GoodMemClient:
         Raises:
             httpx.HTTPStatusError: If the API returns an error status.
         """
-        with self._client() as client:
-            response = client.get(
-                self._url("/v1/embedders"),
-                headers=self._headers(),
-            )
-            response.raise_for_status()
-            body = response.json()
+        response = self._http_client.get(
+            self._url("/v1/embedders"),
+            headers=self._headers(),
+        )
+        response.raise_for_status()
+        body = response.json()
 
         if isinstance(body, list):
             return body

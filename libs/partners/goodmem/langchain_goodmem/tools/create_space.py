@@ -85,6 +85,17 @@ class GoodMemCreateSpace(BaseTool):
     goodmem_verify_ssl: bool = Field(
         default=True, description="Whether to verify SSL certificates."
     )
+    _goodmem_client: GoodMemClient | None = None
+
+    @property
+    def _client(self) -> GoodMemClient:
+        if self._goodmem_client is None:
+            self._goodmem_client = GoodMemClient(
+                base_url=self.goodmem_base_url,
+                api_key=self.goodmem_api_key,
+                verify_ssl=self.goodmem_verify_ssl,
+            )
+        return self._goodmem_client
 
     def _run(
         self,
@@ -108,13 +119,8 @@ class GoodMemCreateSpace(BaseTool):
         Returns:
             JSON string with the operation result.
         """
-        client = GoodMemClient(
-            base_url=self.goodmem_base_url,
-            api_key=self.goodmem_api_key,
-            verify_ssl=self.goodmem_verify_ssl,
-        )
         try:
-            result = client.create_space(
+            result = self._client.create_space(
                 name=name,
                 embedder_id=embedder_id,
                 chunking_strategy=chunking_strategy,

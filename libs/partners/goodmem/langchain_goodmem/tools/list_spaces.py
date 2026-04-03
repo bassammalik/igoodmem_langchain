@@ -60,6 +60,17 @@ class GoodMemListSpaces(BaseTool):
     goodmem_verify_ssl: bool = Field(
         default=True, description="Whether to verify SSL certificates."
     )
+    _goodmem_client: GoodMemClient | None = None
+
+    @property
+    def _client(self) -> GoodMemClient:
+        if self._goodmem_client is None:
+            self._goodmem_client = GoodMemClient(
+                base_url=self.goodmem_base_url,
+                api_key=self.goodmem_api_key,
+                verify_ssl=self.goodmem_verify_ssl,
+            )
+        return self._goodmem_client
 
     def _run(self, **kwargs: Any) -> str:
         """List all spaces.
@@ -70,13 +81,8 @@ class GoodMemListSpaces(BaseTool):
         Returns:
             JSON string with the list of spaces.
         """
-        client = GoodMemClient(
-            base_url=self.goodmem_base_url,
-            api_key=self.goodmem_api_key,
-            verify_ssl=self.goodmem_verify_ssl,
-        )
         try:
-            spaces = client.list_spaces()
+            spaces = self._client.list_spaces()
             result: dict[str, Any] = {
                 "success": True,
                 "spaces": spaces,
